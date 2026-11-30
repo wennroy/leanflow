@@ -18,6 +18,13 @@ import tempfile
 # None means no default total cap; Review still has its own cumulative limit.
 # Workflow budgets are independent of the host model's reasoning effort.
 PROFILES = {
+    "general": {"review_limit": 2, "agent_limit": None, "e2e": "as_needed"},
+    "poc": {"review_limit": 1, "agent_limit": None, "e2e": "as_needed"},
+    "reviewed": {"review_limit": 2, "agent_limit": None, "e2e": "as_needed"},
+    "strict": {"review_limit": 3, "agent_limit": None, "e2e": "as_needed"},
+}
+# Read/import historical contracts verbatim. They are not aliases for new tasks.
+LEGACY_PROFILES = {
     "low": {"review_limit": 0, "agent_limit": 0, "e2e": "off"},
     "medium": {"review_limit": 2, "agent_limit": None, "e2e": "off"},
     "high": {"review_limit": 3, "agent_limit": None, "e2e": "core"},
@@ -40,12 +47,12 @@ def read_body(source):
     return sys.stdin.read() if source == "-" else Path(source).read_text(encoding="utf-8")
 
 
-def level(value):
+def level(value, *, allow_legacy=False):
     if not isinstance(value, str):
         raise ValueError("level must be a string")
     result = value.lower()
-    if result not in PROFILES:
-        raise ValueError("level must be low, medium, high, xhigh or max")
+    if result not in PROFILES and not (allow_legacy and result in LEGACY_PROFILES):
+        raise ValueError("choose general, poc, reviewed or strict; old levels are for resume/import only")
     return result
 
 
@@ -118,18 +125,19 @@ def safe_path(root, task):
     return path
 
 
-def project_default(root):
-    path = root / "project.md"
-    if path.is_symlink():
-        raise ValueError("project memory must not be a symlink")
-    if not path.exists():
-        return "medium"
-    state, _ = read_record(path)
-    return level(state.get("default_level", "medium"))
+def goal_text(value):
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("goal requires an observable acceptance criterion")
+    return value.strip()
 
 
 def policy(state):
-    result = dict(PROFILES[level(state["level"])])
+    chosen = state["level"]
+    if chosen != level(chosen, allow_legacy=True):
+        raise ValueError("stored level must use its canonical lower-case name")
+    profiles = LEGACY_PROFILES if chosen in LEGACY_PROFILES else PROFILES
+    result = dict(profiles[chosen])
+    result["review_required"] = chosen not in ("general", "poc", "low")
     for key in ("review_limit", "agent_limit"):
         if state.get(key) is not None:
             value = state[key]
@@ -144,7 +152,7 @@ def policy(state):
 
 def load_task(path):
     state, body = read_record(path)
-    if state.get("schema") != 1 or state.get("id") != path.stem:
+    if state.get("schema") not in (1, 2) or state.get("id") != path.stem:
         raise ValueError("unknown task schema or mismatching id")
     if state.get("phase") not in PHASES:
         raise ValueError("invalid task phase")
@@ -154,17 +162,26 @@ def load_task(path):
     if state["review_used"] > state["agents_used"]:
         raise ValueError("review count exceeds total agent count")
     policy(state)
+    if "goal" in state:
+        goal_text(state["goal"])
     if "checks" in state:
-        validate_checks(state["checks"])
+        validate_checks(state, state["checks"])
     return state, body
 
 
-def validate_checks(checks):
-    if not isinstance(checks, dict) or set(checks) != set(CHECK_NAMES):
-        raise ValueError("checks must contain verification, review, e2e and uat")
+def check_names(state):
+    return (*CHECK_NAMES, "goal") if "goal" in state else CHECK_NAMES
+
+
+def validate_checks(state, checks):
+    names = check_names(state)
+    if not isinstance(checks, dict) or set(checks) != set(names):
+        raise ValueError("checks must contain exactly: " + ", ".join(names))
     for name, check in checks.items():
         if not isinstance(check, dict) or check.get("status") not in CHECK_STATUSES:
             raise ValueError(f"invalid {name} check status")
+        if name == "goal" and check["status"] not in ("passed", "failed", "pending"):
+            raise ValueError("goal must be passed, failed or pending; the outcome cannot be waived")
         if not isinstance(check.get("evidence"), str) or not check["evidence"].strip():
             raise ValueError(f"{name} requires evidence or a pending reason; waived requires user authorization")
 
@@ -172,26 +189,28 @@ def validate_checks(checks):
 def delivery(state):
     """Check recorded prerequisites, not the truth or freshness of agent evidence."""
     checks = state.get("checks", {})
-    chosen = level(state["level"])
-    optional = {"verification"}
-    if chosen == "low":
+    chosen = state["level"]
+    limits = policy(state)
+    optional = {"verification"} if chosen in LEGACY_PROFILES else set()
+    if chosen == "low" or (not limits["review_required"] and state["review_used"] == 0):
         optional.add("review")
-    if PROFILES[chosen]["e2e"] == "off":
+    independent_e2e = limits["e2e"] in ("core", "scenarios")
+    if not independent_e2e:
         optional.add("e2e")
     missing, waived = [], []
-    for name in CHECK_NAMES:
+    for name in check_names(state):
         status = checks.get(name, {}).get("status")
         if status == "waived":
             waived.append(name)
         elif status == "passed":
             if name == "review" and state["review_used"] == 0:
                 missing.append(name)
-            if name == "e2e" and PROFILES[chosen]["e2e"] != "off" and state["agents_used"] <= state["review_used"]:
+            if name == "e2e" and independent_e2e and state["agents_used"] <= state["review_used"]:
                 missing.append(name)
         elif not (status == "not_applicable" and name in optional):
             missing.append(name)
     automatic_missing = [name for name in missing if name != "uat"]
-    if state["stalled"] >= 2 or state["phase"] == "blocked":
+    if state["stalled"] >= limits["stall_limit"] or state["phase"] == "blocked":
         automatic_missing.append("blocked")
         missing.append("blocked")
     return {"automatic_complete": not automatic_missing and not any(name != "uat" for name in waived),
@@ -254,7 +273,11 @@ def migrate(location):
     with locked(target.parent), locked(source):
         if target.exists():
             raise ValueError("destination memory already exists; reconcile both roots before migration")
-        project_default(source)
+        project = source / "project.md"
+        if project.is_symlink():
+            raise ValueError("project memory must not be a symlink")
+        if project.exists():
+            read_record(project)  # Preserve old defaults and notes without applying them.
         for candidate in (source / "tasks").glob("*.md"):
             load_task(safe_path(source, str(candidate)))
         source.rename(target)
@@ -307,7 +330,7 @@ def run(args):
     command = args.command
     if command == "locate":
         return {**location, "default_level": None if location["migration_required"]
-                else project_default(root)}
+                else "general"}
     if command == "migrate":
         return migrate(location)
     if location["migration_required"]:
@@ -325,21 +348,15 @@ def run(args):
                               "worktree": state["worktree"]})
         return {**location, "tasks": tasks}
     if command == "default":
-        chosen = level(args.level)  # Validate before creating any files.
-        with locked(root):
-            path = root / "project.md"
-            project_default(root)  # Detect corruption/symlinks before mutation.
-            state, body = read_record(path) if path.exists() else ({}, "# Project memory\n")
-            state["default_level"] = chosen
-            write_record(path, state, body)
-        return {"path": str(path), "default_level": chosen}
+        raise ValueError("project defaults are retired; new tasks use general unless --level is explicit")
 
     path = safe_path(root, args.task)
     if command == "show":
         return report(path, *load_task(path))
     if command in ("new", "import"):
-        chosen = level(args.level) if args.level else project_default(root)
         imported = command == "import"
+        chosen = level(args.level, allow_legacy=imported)
+        goal = goal_text(args.goal) if not imported and args.goal is not None else None
         source = args.source if imported else args.body
         body = read_body(source) if source else f"# {args.title or args.task}\n"
         if imported and args.review_used > args.agents_used:
@@ -350,12 +367,14 @@ def run(args):
         with locked(root):
             if path.exists():
                 raise ValueError("task already exists; resume it or choose a different id")
-            state = {"schema": 1, "id": path.stem, "title": args.title or path.stem,
-                     "level": chosen, "phase": "plan", "revision": 0,
+            state = {"schema": 1 if chosen in LEGACY_PROFILES else 2, "id": path.stem,
+                     "title": args.title or path.stem, "level": chosen, "phase": "plan", "revision": 0,
                      "worktree": location["worktree"], "baseline": baseline,
                      "review_used": args.review_used if imported else 0,
                      "agents_used": args.agents_used if imported else 0, "stalled": 0,
                      "created": now(), "updated": now()}
+            if goal is not None:
+                state["goal"] = goal
             if imported:
                 state["imported_from"] = str(Path(args.source).resolve())
             write_record(path, state, body)
@@ -381,8 +400,26 @@ def run(args):
     with locked(root):
         state, body = load_task(path)
         if command == "level":
-            state["level"] = level(args.level)
-            # Explicit budget overrides remain authoritative after a level change.
+            chosen = level(args.level)
+            if state["phase"] == "done" and chosen != state["level"]:
+                raise ValueError("cannot change the contract of a completed task")
+            # A basic check alone cannot attest to the strict regression coverage.
+            verification = state.get("checks", {}).get("verification", {})
+            if chosen == "strict" and chosen != state["level"] and verification.get("status") in ("passed", "waived"):
+                # Keep the previous result/reason for reuse, without applying it to a broader scope.
+                prior = f"{verification['status']}: {verification['evidence']}"
+                verification.update(status="pending", evidence=f"Confirm strict regression coverage; previously {prior}")
+            state.update(level=chosen, schema=2)
+            # Explicit budget overrides and all consumed calls survive the change.
+        elif command == "goal":
+            criterion = goal_text(args.criterion)
+            if criterion == state.get("goal"):
+                return report(path, state, body)
+            if "goal" in state or state["phase"] == "done":
+                raise ValueError("cannot replace an existing goal or add one to a completed task")
+            state.update(goal=criterion, schema=2)
+            if "checks" in state:
+                state["checks"]["goal"] = {"status": "pending", "evidence": "Outcome not yet verified"}
         elif command == "budget":
             if args.review is None and args.agents is None:
                 raise ValueError("provide --review and/or --agents")
@@ -401,7 +438,7 @@ def run(args):
                 raise ValueError("low has no agents; change level explicitly before dispatch")
             if state["phase"] in ("done", "blocked") or state["stalled"] >= limits["stall_limit"]:
                 raise ValueError("task is done or blocked; resolve the recorded blocker before dispatch")
-            if args.role == "product" and state["level"] != "max":
+            if args.role == "product" and state["level"] in LEGACY_PROFILES and state["level"] != "max":
                 raise ValueError("product agent requires max")
             if args.role == "tester" and limits["e2e"] == "off":
                 raise ValueError("dedicated E2E tester is disabled at this level")
@@ -414,7 +451,7 @@ def run(args):
             state["agents_used"] += 1
             if "checks" in state:
                 invalidated = {"reviewer": ("review",), "tester": ("e2e",),
-                               "implementer": CHECK_NAMES}.get(args.role, ())
+                               "implementer": check_names(state)}.get(args.role, ())
                 for name in invalidated:
                     if args.role == "implementer" and state["checks"][name]["status"] == "not_applicable":
                         continue
@@ -432,7 +469,7 @@ def run(args):
                 body = read_body(args.body)
             if args.checks is not None:
                 checks = json.loads(args.checks)
-                validate_checks(checks)
+                validate_checks(state, checks)
                 for name, previous in state.get("checks", {}).items():
                     if previous["status"] in ("failed", "pending") and checks[name]["status"] == "not_applicable":
                         raise ValueError(f"preserve unresolved {name}; resolve it or record an explicit user waiver")
@@ -463,17 +500,18 @@ def parser():
     commands.add_parser("migrate", help="move pre-Git .leanflow into Git memory without resetting state")
     commands.add_parser("fingerprint", help="hash scoped tracked and untracked code, without writing").add_argument("paths", nargs="+")
     commands.add_parser("list", help="list active tasks").add_argument("--all", action="store_true")
-    commands.add_parser("default", help="set project default level").add_argument("level")
+    commands.add_parser("default", help="retired; pass --level on individual tasks instead").add_argument("level")
     new = commands.add_parser("new", help="create one task; refuses replacement")
     new.add_argument("task")
     new.add_argument("--title")
-    new.add_argument("--level")
+    new.add_argument("--level", default="general", help="general (default), poc, reviewed or strict")
+    new.add_argument("--goal", metavar="CRITERION", help="observable outcome required for completion")
     new.add_argument("--body", help="UTF-8 Markdown body file, or - for stdin")
     legacy = commands.add_parser("import", help="copy a legacy plan into one canonical local record")
     legacy.add_argument("task")
     legacy.add_argument("--source", required=True)
     legacy.add_argument("--title")
-    legacy.add_argument("--level")
+    legacy.add_argument("--level", required=True, help="original contract; historical levels accepted")
     legacy.add_argument("--baseline", help="verified pre-implementation commit, never guessed from current HEAD")
     legacy.add_argument("--review-used", required=True, type=nonnegative)
     legacy.add_argument("--agents-used", required=True, type=nonnegative)
@@ -481,6 +519,9 @@ def parser():
     change = commands.add_parser("level", help="change level without resetting usage")
     change.add_argument("task")
     change.add_argument("level")
+    goal = commands.add_parser("goal", help="enable outcome-driven execution for an existing task")
+    goal.add_argument("task")
+    goal.add_argument("criterion")
     budget = commands.add_parser("budget", help="explicitly authorized budget adjustment")
     budget.add_argument("task")
     budget.add_argument("--review", type=nonnegative)

@@ -6,10 +6,8 @@
 ## 验证
 
 1. 对照用户目标、来源、决定、验收项核对实现，不能只按计划自证。
-2. 按任务 level 跑相关检查；low 不引入重型测试框架或运行 Playwright，给出 UAT 步骤。
-   medium 默认采用无需浏览器的相关单测/DOM/集成；high 以上执行约定的独立旅程验证。
-   修 bug 时说明检查是否真的覆盖原触发路径；做不到低成本自动覆盖则留明确 UAT，不能用
-   无关测试全绿证明故障已修。用户指定的浏览器检查按 levels 的覆盖规则处理。
+2. 按 `references/levels.md` 的实际契约验证；按 `references/practices.md` 选能观察结果的最低层。
+   修 bug 应覆盖原触发方式。已有低层证据无法说明浏览器或多系统行为时，跑相关旅程；不能运行就记缺口。
 3. 验证证据绑定范围、命令、相关代码/依赖/环境。证据有效则复用；变化或不确定时
    只补受影响检查。仅补进度、用户确认 UAT、整理本地记录，不重跑业务测试。
 4. 检查实际 diff：暂存、未暂存、未跟踪内容都纳入；保留用户已有改动，排除无关项。
@@ -18,7 +16,7 @@
 
 ## Review 与修复
 
-- low 跳过 Review，记「按 low 未复审」；其余档位遵循任务的累计预算。
+- general/poc 默认不审，记明未审的理由，不写通过；有具体风险或用户要求才派。reviewed/strict 必须独审。旧任务遵循原档位。
 - Review 按集成后的可验收批次集中进行，不为每个开发 subtask 自动派 reviewer。
   开发派发不占 Review 额度；提前进行的高风险审查仍计入整个需求的 Review 上限。
 - 有证据且符合既定目标的 bug 自动修复；可逆的实现细节自主处理并记录重要决定。
@@ -29,6 +27,10 @@
   “已接受遗留/豁免”引用实际用户决定及其范围，待决定不能写成已接受。
 - 修后定向验证并由 reviewer 复核原问题及受影响部分；每次请求复核都计入预算。
   没有新变化不重新全量审查，不让 review/execute 相互递归。
+
+## 目标模式
+
+仅显式开启的任务保存 `state.goal`。每轮比较验收条件与可观察结果；失败时在原范围、授权和预算内依新证据换办法。实现或里程碑完成不代表目标达到。达到后停止扩展，仍须满足档位和人工验收条件。遇产品取舍、权限/环境缺失或无新证据才暂停，写清已尝试什么、还差什么及恢复入口。不在会话结束后后台运行。
 
 ## 阶段与暂停
 
@@ -46,22 +48,23 @@ awaiting_decision、blocked。正文逐项区分已实施、自动验证完成�
 
 ## 交付与归档
 
-进入 awaiting_uat 或 done 前，在同一次 `LF checkpoint --revision N --phase ... --checks '<JSON>'`
-中保存四项交付摘要，仍在原任务 frontmatter，不增加文件或额外写回。JSON 结构为：
+进入 awaiting_uat 或 done 前，在同一次 `LF checkpoint <id> --revision N --phase ... --checks '<JSON>'`
+中保存交付摘要，仍在原任务 frontmatter，不增加文件或额外写回。JSON 结构为：
 
 ```json
 {
   "verification": {"status": "passed", "evidence": "正文验证节：相关范围、代码指纹、命令与结果"},
-  "review": {"status": "not_applicable", "evidence": "low 档跳过，未做独立审查"},
-  "e2e": {"status": "not_applicable", "evidence": "low 档跳过，未运行浏览器"},
+  "review": {"status": "not_applicable", "evidence": "general：无具体风险需独审，未派发"},
+  "e2e": {"status": "not_applicable", "evidence": "已用真实输入核对输出，无需浏览器"},
   "uat": {"status": "pending", "evidence": "等待用户按正文 UAT 步骤验收"}
 }
 ```
 
-示例是 low；按真实档位/结果填写。状态只用 passed/pending/failed/not_applicable/waived：
-- verification 对应所选档位要求的相关自动检查；未覆盖的人工路径仍明确列在 UAT 中。
-- review：medium 以上必须有有效独立结论，修后待复核仍 pending；high 以上 e2e 必须有
-  独立 tester 的旅程证据，非浏览器用 API/CLI 旅程，不能把整个 e2e 标不适用。
+示例是无 goal 的 general 任务；按真实契约和结果填写。状态只用 passed/pending/failed/not_applicable/waived：
+- verification：新四档都要直接证据；strict 要覆盖相关异常、边界和回归。未覆盖项留缺口，不能用不相关的绿灯或不适用代替。显式升为 strict 时先核对已有证据再补缺，不要求重跑有效用例。
+- review：按 levels 判断是否必需。已派审不能写成不适用；需实际独立结论。待修/待复核仍 pending。
+- e2e：新档位在低层足以取证时允许不适用，写明原因；必要但没跑是 pending，可内联完成。仅历史 high/xhigh/max 仍要求独立 tester 旅程证据。
+- **有 goal 时额外加 `"goal": {"status": "passed", "evidence": "两份原始账单输出总额与期望值一致，复跑见正文"}`**。此项仅允许 pending/failed/passed，未观测到达标结果不能 passed，也不能 waived 或标不适用。需要人工事实就保持 pending 并给操作步骤；普通任务不要添加此项。
 - waived 仅用于用户明确免除某项要求，evidence 写决定来源/范围；不是“通过”。
   uat 的 passed 必须引用实际用户确认；用户免除 UAT 则用 waived，不能用 not_applicable。
 - 每项 evidence 非空，可引用正文或已有产物；不要把长日志复制进 frontmatter。
@@ -69,15 +72,15 @@ awaiting_decision、blocked。正文逐项区分已实施、自动验证完成�
 读取工具返回的 delivery：automatic_complete 表示记录的自动必需项已完成；ready_for_uat
 表示可进入完整 UAT（可能含明确豁免）；ready_for_done 还要求人工项已确认且无阻塞。
 允许保留 awaiting_uat 让用户先验独立部分，但 ready_for_uat=false 时必须同时报告缺口，
-不能把该阶段名当作流程通过。没有 Review 派发、只有待处理结论、仍有失败，均不能宣称完整通过。
-工具拒绝缺少四项摘要的交付 checkpoint，以及 ready_for_done=false 的 done；不会核验
+不能把该阶段名当作流程通过。缺少必需 Review、只有待处理结论、仍有失败，均不能宣称完整通过。
+工具拒绝缺少所需摘要的交付 checkpoint，以及 ready_for_done=false 的 done；不会核验
 证据真假或自动感知所有代码变化，协调者仍须检查指纹/环境及未解决的必需 finding。
 代码/范围变化时把受影响摘要改为 pending；reserve reviewer/tester 会使对应旧结论待更新。
 旧记录缺摘要时先复用并核对已有证据补齐，不因升级格式重跑检查。降档不自动清除历史缺口；
-原 pending/failed 项需解决或记录用户豁免，不能改成不适用；保留实际失败历史与证据链接。
+原 pending/failed 项需解决，一般检查也可记录用户明确豁免；不能改成不适用，goal 不可豁免；保留实际失败历史与证据链接。
 
 全部约定验收已满足、证据有效、所需复审完成、人工项已确认且无未接受的阻塞项，
-才标 done。按 low 跳过或用户明确调整的要求记录为跳过，不能写「通过」。
+才标 done。按约定不适用或用户明确免除的一般检查记录为跳过，不能写「通过」。
 
 新任务原地保留在本地 tasks/<id>.md，done 即逻辑归档；不移动/复制多份文件。
 不自动写 docs。用户要归档文档时按 memory export 生成精选快照，再按提交授权处理。
