@@ -1,7 +1,7 @@
 {
   "name": "leanflow",
-  "description": "Lean explicit workflow with low/medium/high/xhigh/max effort, task-based delegation, bounded review, local resumable memory, verification and UAT.",
-  "version": "0.3.3",
+  "description": "Evidence-based delivery with general, poc, reviewed or strict verification, optional goal-driven execution, and resumable local tasks.",
+  "version": "0.4.0",
   "author": {
     "name": "wennroy"
   },
@@ -13,7 +13,7 @@
     "planning",
     "code-review",
     "local-memory",
-    "effort-levels",
+    "delivery-levels",
     "lean"
   ]
 }

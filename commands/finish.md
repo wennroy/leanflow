@@ -15,9 +15,7 @@ argument-hint: "[任务 id/路径]"
 
 1. 按 memory 规则定位任务，旧 plans 先按 commands/memory.md 迁移。done 的任务只报告已有结果。
 2. 核对当前代码与已有证据。尚未实施的范围说明需继续 execute，不擅自扩大成新功能开发。
-3. 缺少必要验证/复审时遵循保存的 level 和累计预算补缺口；low 不派 reviewer/tester，
-   high 以上缺独立测试按 agents/tester.md 执行，缺复审按 commands/review.md 执行。
-   没有额度或能力时如实记录待办，不默认重复完整流程。
+3. 按 `references/levels.md` 的实际契约补缺失/失效证据。新档位不强制 tester，旧档位的独立验证不取消；必需复审按 `commands/review.md` 和累计预算执行。若有 goal，核对实际结果；未达标且仍需开发则指明缺口，从 execute 续跑，不代写达成。没有额度或能力时保留待办。
 4. 集中处理待决定/UAT。用户只确认部分就只更新对应项；证据仍有效时复用，必需缺口保留。
 5. 按 completion 在同一次 checkpoint 保存 --checks；delivery.ready_for_done 为 true 才
    原地标 done。不自动复制到 docs 或移动到 plans/done。

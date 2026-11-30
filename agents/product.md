@@ -1,6 +1,6 @@
 ---
 name: product
-description: 为 leanflow max 补全既定产品目标内的使用场景与整体验收标准
+description: 按需补全既定产品目标内的使用场景与验收标准
 ---
 
 # Product
